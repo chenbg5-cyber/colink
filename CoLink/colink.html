@@ -1632,7 +1632,7 @@
 <div class="onboarding-overlay" id="authScreen" style="z-index:10000;">
   <div class="onboarding-card" style="text-align:center;">
     <div class="ob-logo">Co<span>Link</span></div>
-    <p style="color:var(--text);margin-bottom:6px;font-size:0.95rem;font-weight:500;">ניהול משפחתי משותף להורים ולילדים</p>
+    <p style="color:var(--text);margin-bottom:6px;font-size:0.95rem;font-weight:500;">ניהול משפחתי משותף להורים גרושים</p>
     <p style="color:var(--text-light);margin-bottom:24px;font-size:0.8rem;line-height:1.5;">משימות, אירועים, משמורת, הוצאות, חתימות ועוד — הכל במקום אחד, מסונכרן בין ההורים ונגיש לילדים</p>
 
     <button onclick="signInWithGoogle()" id="googleSignInBtn" style="width:100%;margin-top:12px;padding:14px;font-size:1rem;font-family:inherit;border:2px solid var(--border);border-radius:12px;background:white;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;">
@@ -1654,7 +1654,7 @@
 <div class="onboarding-overlay" id="onboarding">
   <div class="onboarding-card">
     <div class="ob-logo">Co<span>Link</span></div>
-    <div class="ob-subtitle">ניהול משפחתי משותף בקלות</div>
+    <div class="ob-subtitle">ניהול משפחתי משותף להורים גרושים</div>
 
     <div class="ob-progress" id="obProgress">
       <div class="ob-progress-dot active"></div>
@@ -2468,6 +2468,7 @@
     <button onclick="closeActionsMenu();openActivityModal()"><span>◎</span> חוג חדש</button>
     <button onclick="closeActionsMenu();openCampModal()"><span>◈</span> קייטנה חדשה</button>
     <button onclick="closeActionsMenu();openNewExpense()"><span>₪</span> הוצאה חדשה</button>
+    <button onclick="closeActionsMenu();openVacationModal()"><span>⌂</span> חופשה חדשה</button>
     <button onclick="closeActionsMenu();openModal('signatureModal')"><span>⊡</span> מסמך לחתימה</button>
     <button onclick="closeActionsMenu();openModal('custodyChangeModal')"><span>⇄</span> בקשת שינוי משמורת</button>
     <button onclick="closeActionsMenu();openKidModal()"><span>◉</span> הוספת ילד/ה</button>
@@ -2731,6 +2732,7 @@
     <div class="form-group">
       <label>סוג הבקשה</label>
       <select id="changeType" onchange="toggleChangeType()" style="width:100%;padding:12px;border:2px solid var(--border);border-radius:12px;font-family:inherit;">
+        <option value="swap">החלפה חד פעמית</option>
         <option value="change">שינוי זמני</option>
         <option value="permanent">שינוי קבוע</option>
       </select>
@@ -3673,14 +3675,16 @@ function listenToFamilyNotifications() {
     }, err => { console.warn('Notification listener error:', err.message); });
 }
 
-function sendFamilyNotification(title, body, forRole) {
+function sendFamilyNotification(title, body, forRole, forName) {
   if (!appData.familyCode || !currentFirebaseUser) return;
-  db.collection('families').doc(appData.familyCode).collection('notifications').add({
+  const notif = {
     title, body, forRole,
     fromUid: currentFirebaseUser.uid,
     fromRole: getMyRole(),
     createdAt: firebase.firestore.FieldValue.serverTimestamp()
-  }).catch(() => {});
+  };
+  if (forName) notif.forName = forName;
+  db.collection('families').doc(appData.familyCode).collection('notifications').add(notif).catch(() => {});
 }
 
 async function initFCM() {
@@ -3692,11 +3696,13 @@ async function initFCM() {
     const reg = await navigator.serviceWorker.ready;
     const token = await messaging.getToken({ serviceWorkerRegistration: reg });
     if (token) {
-      db.collection('families').doc(appData.familyCode).collection('pushTokens').doc(currentFirebaseUser.uid).set({
+      const tokenData = {
         token,
         role: getMyRole(),
+        name: appData.user.name || '',
         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-      }, { merge: true });
+      };
+      db.collection('families').doc(appData.familyCode).collection('pushTokens').doc(currentFirebaseUser.uid).set(tokenData, { merge: true });
     }
     messaging.onMessage(payload => {
       const { title, body } = payload.notification || {};
@@ -4676,7 +4682,7 @@ function getFridayOfWeek(dateStr) {
   return toLocalDateStr(d);
 }
 
-function isDayMine(dayOfWeek, dateStr) {
+function regularIsDayMine(dayOfWeek, dateStr) {
   const wDays = appData.weekendDays || [5, 6];
   if (wDays.includes(dayOfWeek)) {
     if (appData.weekendMode === 'alternating') return isWeekendMine(getFridayOfWeek(dateStr));
@@ -4689,6 +4695,27 @@ function isDayMine(dayOfWeek, dateStr) {
     return !isWeekendMine(getFridayOfWeek(dateStr));
   }
   return appData.custodyDays.includes(dayOfWeek);
+}
+
+function getActiveSwapForDate(dateStr) {
+  return (appData.custodyChanges || []).find(c =>
+    c.status === 'approved' &&
+    (c.type === 'swap' || c.type === 'change') &&
+    c.from && c.to &&
+    dateStr >= c.from && dateStr <= c.to
+  );
+}
+
+function isDayMine(dayOfWeek, dateStr) {
+  const override = getActiveSwapForDate(dateStr);
+  if (override) {
+    if (override.type === 'swap') {
+      return !regularIsDayMine(dayOfWeek, dateStr);
+    }
+    const effectiveRole = isChildView() ? (appData.custodySetBy || 'אמא') : getMyRole();
+    return override.requestedBy === effectiveRole;
+  }
+  return regularIsDayMine(dayOfWeek, dateStr);
 }
 
 // Kids
@@ -5033,7 +5060,7 @@ function updatePendingBadge() {
   const myRole = getMyRole();
   const pendingCustody = (appData.custodyChanges || []).filter(c => c.status === 'pending' && c.requestedBy && c.requestedBy !== myRole).length;
   const pendingSigs = (appData.signatures || []).filter(s => s.status === 'pending' && s.dualSign && !s.signedBy.includes(myRole)).length;
-  const pendingExpenses = (appData.expenses || []).filter(e => e.status === 'pending' && e.createdBy && e.createdBy !== myRole).length;
+  const pendingExpenses = (appData.expenses || []).filter(e => e.status === 'pending' && e.requestedBy && e.requestedBy !== myRole).length;
   const total = pendingCustody + pendingSigs + pendingExpenses;
   const badge = document.getElementById('headerPendingBadge');
   if (badge) {
@@ -5047,7 +5074,7 @@ function showPendingRequests() {
   const myRole = getMyRole();
   const pendingCustody = (appData.custodyChanges || []).filter(c => c.status === 'pending' && c.requestedBy && c.requestedBy !== myRole);
   const pendingSigs = (appData.signatures || []).filter(s => s.status === 'pending' && s.dualSign && !s.signedBy.includes(myRole));
-  const pendingExpenses = (appData.expenses || []).filter(e => e.status === 'pending' && e.createdBy && e.createdBy !== myRole);
+  const pendingExpenses = (appData.expenses || []).filter(e => e.status === 'pending' && e.requestedBy && e.requestedBy !== myRole);
   const total = pendingCustody.length + pendingSigs.length + pendingExpenses.length;
   const cont = document.getElementById('pendingModalContent');
   if (total === 0) {
@@ -5109,7 +5136,7 @@ function showSentPending() {
   if (isChildView()) return;
   const myRole = getMyRole();
   const sentCustody = (appData.custodyChanges || []).filter(c => c.status === 'pending' && c.requestedBy === myRole);
-  const sentExpenses = (appData.expenses || []).filter(e => e.status === 'pending' && e.createdBy === myRole);
+  const sentExpenses = (appData.expenses || []).filter(e => e.status === 'pending' && e.requestedBy === myRole);
   const sentSigs = (appData.signatures || []).filter(s => s.status === 'pending' && s.dualSign && s.signedBy && s.signedBy.includes(myRole));
   const cont = document.getElementById('pendingModalContent');
   let html = '<div style="text-align:center;font-size:0.85rem;color:var(--text-light);margin-bottom:12px;">בקשות ששלחת וממתינות לאישור הצד השני</div>';
@@ -5257,6 +5284,8 @@ function renderCustodyToday() {
   card.classList.remove('with-mom', 'with-dad');
   card.classList.add(_todayCustodyClass);
 
+  const todaySwap = getActiveSwapForDate(todayISO);
+  const swapNote = todaySwap ? `<div style="font-size:0.7rem;color:#E17055;margin-top:2px;">${todaySwap.type === 'swap' ? 'החלפה חד פעמית' : 'שינוי זמני'}</div>` : '';
   container.innerHTML = `
     <div class="custody-today-icon ${_todayCustodyClass}">
       ${isMyCustody ? '⌂' : '⇄'}
@@ -5264,6 +5293,7 @@ function renderCustodyToday() {
     <div class="custody-today-info">
       <div class="custody-today-label">הילדים היום</div>
       <div class="custody-today-status">${parentLabel}</div>
+      ${swapNote}
     </div>
   `;
 }
@@ -6124,14 +6154,20 @@ function sendBirthdayNotification(subject, body) {
   }
 }
 
-function sendTaskNotification(taskTitle, assignedTo) {
+function sendTaskNotification(taskTitle, assignedTo, forChild) {
   const roleLabel = assignedTo === 'dad' ? 'אבא' : assignedTo === 'mom' ? 'אמא' : 'שני ההורים';
-  const subject = '📋 משימה חדשה שויכה ל' + roleLabel;
+  const subject = 'משימה חדשה שויכה ל' + roleLabel;
   const body = taskTitle;
   safeNotify(subject, { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' });
   showToast(subject + ': ' + body);
   const forRole = assignedTo === 'משותפת' ? 'both' : assignedTo;
   sendFamilyNotification(subject, body, forRole);
+  if (forChild && forChild !== 'הורים בלבד' && forChild !== 'כללי') {
+    const childNames = forChild === 'כל הילדים' ? (appData.kids || []).map(k => k.name) : [forChild];
+    childNames.forEach(name => {
+      sendFamilyNotification('משימה חדשה עבורך', taskTitle, 'ילד/ה', name);
+    });
+  }
 }
 
 async function cacheBirthdayData() {
@@ -6814,7 +6850,7 @@ function addTask() {
     };
     if (pendingTaskAttachment) newTask.attachment = pendingTaskAttachment;
     appData.tasks.push(newTask);
-    sendTaskNotification(title, res);
+    sendTaskNotification(title, res, childName);
   }
 
   saveData();
@@ -7079,7 +7115,11 @@ function addEvent() {
 
   saveData();
   closeModal('eventModal');
-  showToast(editId ? 'האירוע עודכן ✅' : 'אירוע נוסף בהצלחה ✅');
+  if (!editId) {
+    const otherRole = getMyRole() === 'mom' ? 'dad' : 'mom';
+    sendFamilyNotification('אירוע חדש נוסף', title + ' - ' + date + (forChild ? ' (' + forChild + ')' : ''), otherRole);
+  }
+  showToast(editId ? 'האירוע עודכן' : 'אירוע נוסף בהצלחה');
   document.getElementById('eventEditId').value = '';
   document.getElementById('eventModalTitle').textContent = 'אירוע חדש';
   document.getElementById('eventTitle').value = '';
@@ -7433,11 +7473,14 @@ function addCustodyChange() {
 
   saveData();
   closeModal('custodyChangeModal');
+  const otherRole = getMyRole() === 'mom' ? 'dad' : 'mom';
+  const typeLabel = type === 'permanent' ? 'שינוי קבוע' : type === 'swap' ? 'החלפת ימים' : 'שינוי זמני';
+  sendFamilyNotification('בקשת שינוי משמורת', typeLabel + (reason ? ' - ' + reason : ''), otherRole);
   document.getElementById('changeFrom').value = '';
   document.getElementById('changeTo').value = '';
   document.getElementById('changeReason').value = '';
   document.querySelectorAll('#changeDaysPicker .day-chip').forEach(el => el.classList.remove('selected'));
-  document.getElementById('changeType').value = 'change';
+  document.getElementById('changeType').value = 'swap';
   toggleChangeType();
   renderCustodyChanges();
   updateDashboard();
@@ -7528,11 +7571,22 @@ function respondCustodyChange(id, status) {
       showCenterNotice('הבקשה אושרה', 'השינוי ייכנס לתוקף לאחר עדכון הגדרות המשמורת ע״י יוצר/ת המשפחה.');
     }
     showConfetti();
+  } else if (status === 'approved' && (change.type === 'swap' || change.type === 'change')) {
+    const fromF = formatDate(change.from);
+    const toF = formatDate(change.to);
+    const msg = change.type === 'swap' ? 'ההחלפה תשתקף ביומן ותחזור להרגלה בסיום התקופה.' : 'השינוי ישתקף ביומן ויחזור להרגלו בסיום התקופה.';
+    showCenterNotice('הבקשה אושרה', msg + ' (' + fromF + ' - ' + toF + ')');
+    showConfetti();
+    if (document.getElementById('calendarGrid')) renderCalendar();
   } else {
     const label = status === 'approved' ? 'אושרה' : 'נדחתה';
     showToast(`הבקשה ${label}`);
     if (status === 'approved') showConfetti();
   }
+  const otherRole = change.requestedBy;
+  const typeLabel = change.type === 'permanent' ? 'שינוי קבוע' : change.type === 'swap' ? 'החלפת ימים' : 'שינוי זמני';
+  const statusLabel = status === 'approved' ? 'אושרה' : 'נדחתה';
+  if (otherRole) sendFamilyNotification('בקשת משמורת ' + statusLabel, typeLabel, otherRole);
 }
 
 function openCustodyInfoModal(id) {
@@ -7683,6 +7737,10 @@ function addExpense() {
       saveData();
       if (invoiceData) uploadExpenseInvoice(expId, invoiceData, invoiceName).then(() => { expObj.invoiceCloudSaved = true; saveData(); }).catch(e => { console.warn('Invoice upload error:', e); showToast('שגיאה בשמירת קבלה בענן — נסו שוב מאוחר יותר'); });
       closeModal('expenseModal');
+      if (!isPersonal) {
+        const otherRole = getMyRole() === 'mom' ? 'dad' : 'mom';
+        sendFamilyNotification('בקשת קיזוז חדשה', details + ' - ₪' + amount, otherRole);
+      }
       showToast(isPersonal ? 'הוצאה נשמרה (תיעוד אישי)' : 'בקשת קיזוז נשלחה');
     }
     document.getElementById('expenseEditId').value = '';
@@ -7735,9 +7793,9 @@ function editExpense(id) {
   openModal('expenseModal');
 }
 
-function deleteExpense(id) {
+async function deleteExpense(id) {
   if (isChildView()) return;
-  if (!confirm('למחוק את ההוצאה?')) return;
+  if (!await colinkConfirm('למחוק את ההוצאה?')) return;
   appData.expenses = appData.expenses.filter(e => e.id !== id);
   if (!appData.deletedExpenseIds) appData.deletedExpenseIds = [];
   appData.deletedExpenseIds.push(id);
@@ -7769,6 +7827,8 @@ function updateExpenseStatus(id, status) {
   const label = status === 'approved' ? 'אושרה' : 'נדחתה';
   showToast(`בקשת הקיזוז ${label}`);
   if (status === 'approved') showConfetti();
+  const otherRole = expense.requestedBy;
+  if (otherRole) sendFamilyNotification('בקשת קיזוז ' + label, (expense.details || '') + ' - ₪' + (expense.amount || 0), otherRole);
 }
 
 function populateExpenseChildSelect() {
@@ -7822,7 +7882,7 @@ function renderExpenses() {
         const splitAmt = e.splitAmount || Math.round(e.amount * (e.splitPercent || 50) / 100);
         const canAct = !isMine && e.status === 'pending';
         const canEdit = isMine && e.status !== 'pending';
-        const canDelete = isMine;
+        const canDelete = isMine && e.status !== 'pending';
         return `<tr>
           <td>${esc(e.details)}</td>
           <td style="font-weight:600;">₪${e.amount.toLocaleString()}</td>
@@ -7835,7 +7895,7 @@ function renderExpenses() {
           <td><div style="display:flex;gap:4px;align-items:center;">
             ${canAct ? `<div class="expense-status"><button onclick="updateExpenseStatus(${e.id},'approved')" title="אישור">✓</button><button onclick="updateExpenseStatus(${e.id},'rejected')" title="דחייה">✕</button></div>` : ''}
             ${isMine ? `<button onclick="editExpense(${e.id})" title="${canEdit ? 'עריכה' : 'לא ניתן לערוך בזמן המתנה לאישור'}" style="background:none;border:none;cursor:${canEdit ? 'pointer' : 'not-allowed'};font-size:1rem;opacity:${canEdit ? '0.7' : '0.3'};padding:2px;" ${canEdit ? '' : 'disabled'}>&#9998;</button>` : ''}
-            ${canDelete ? `<button onclick="deleteExpense(${e.id})" title="מחיקה" style="background:none;border:none;cursor:pointer;font-size:1rem;opacity:0.7;padding:2px;color:var(--danger);">&#128465;</button>` : ''}
+            ${isMine ? `<button onclick="${canDelete ? `deleteExpense(${e.id})` : ''}" title="${canDelete ? 'מחיקה' : 'לא ניתן למחוק בזמן המתנה לאישור'}" style="background:none;border:none;cursor:${canDelete ? 'pointer' : 'not-allowed'};font-size:1rem;opacity:${canDelete ? '0.7' : '0.3'};padding:2px;color:var(--danger);" ${canDelete ? '' : 'disabled'}>&#128465;</button>` : ''}
             ${!canAct && !isMine ? `<span style="font-size:0.7rem;color:var(--text-light);">${e.status === 'pending' ? 'ממתין' : 'טופל'}</span>` : ''}
           </div></td>
         </tr>`;
@@ -8038,6 +8098,10 @@ function addSignature() {
         document.getElementById('sigFile').value = '';
         document.getElementById('sigFileName').textContent = '';
         renderSignatures();
+        if (sigObj.dualSign) {
+          const otherRole = myRole === 'mom' ? 'dad' : 'mom';
+          sendFamilyNotification('מסמך חדש לחתימה', sigObj.title + (sigObj.forChild ? ' - ' + sigObj.forChild : ''), otherRole);
+        }
         showToast('המסמך נוצר — לחצ/י על כפתור חתימה');
       } catch(e) { console.error('finishAdd error:', e); showToast('שגיאה ביצירת מסמך: ' + e.message); }
     }
@@ -8569,7 +8633,11 @@ function saveActivity() {
 
   saveData();
   closeModal('activityModal');
-  showToast(editId ? 'החוג עודכן ✅' : 'החוג נוסף ✅');
+  if (!editId) {
+    const otherRole = getMyRole() === 'mom' ? 'dad' : 'mom';
+    sendFamilyNotification('חוג חדש נוסף', name + ' - ' + child + ' (יום ' + day + ')', otherRole);
+  }
+  showToast(editId ? 'החוג עודכן' : 'החוג נוסף');
   updateApp();
 }
 
@@ -8707,7 +8775,11 @@ function saveCamp() {
 
   saveData();
   closeModal('campModal');
-  showToast(editId ? 'הקייטנה עודכנה ✅' : 'הקייטנה נוספה ✅');
+  if (!editId) {
+    const otherRole = getMyRole() === 'mom' ? 'dad' : 'mom';
+    sendFamilyNotification('קייטנה חדשה נוספה', name + ' - ' + child + ' (' + fromDate + ' עד ' + toDate + ')', otherRole);
+  }
+  showToast(editId ? 'הקייטנה עודכנה' : 'הקייטנה נוספה');
   renderCamps();
   updateDashboard();
 }
@@ -8886,6 +8958,10 @@ function saveVacation() {
 
   saveData();
   closeModal('vacationModal');
+  if (!editId && type === 'יזומה') {
+    const otherRole = getMyRole() === 'mom' ? 'dad' : 'mom';
+    sendFamilyNotification('בקשת חופשה חדשה', child + ' - ' + fromDate + ' עד ' + toDate, otherRole);
+  }
   showToast(editId ? 'החופשה עודכנה' : 'החופשה נוספה');
   renderVacations();
   updateDashboard();
@@ -8911,6 +8987,7 @@ function approveVacation(id) {
   renderVacations();
   updateDashboard();
   showToast('החופשה אושרה');
+  if (v.createdBy) sendFamilyNotification('החופשה אושרה', (v.child || '') + ' - ' + (v.fromDate || ''), v.createdBy);
 }
 
 function declineVacation(id) {
@@ -8923,6 +9000,7 @@ function declineVacation(id) {
   renderVacations();
   updateDashboard();
   showToast('החופשה נדחתה');
+  if (v.createdBy) sendFamilyNotification('החופשה נדחתה', (v.child || '') + ' - ' + (v.fromDate || ''), v.createdBy);
 }
 
 function addVacationNote(id) {
@@ -9336,6 +9414,7 @@ function renderCalendar() {
     const isToday = d === today.getDate() && currentCalMonth === today.getMonth() && currentCalYear === today.getFullYear();
     const dateStr = `${currentCalYear}-${String(currentCalMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const isMyCustody = isDayMine(dayOfWeek, dateStr);
+    const activeSwap = getActiveSwapForDate(dateStr);
     const holiday = HOLIDAYS_2026.find(h => {
       const start = h.date;
       const end = h.endDate || h.date;
@@ -9359,10 +9438,11 @@ function renderCalendar() {
     const dayTasks = (appData.tasks || []).filter(t => t.date === dateStr && t.status !== 'done');
     const dayEvents = (appData.events || []).filter(e => e.date === dateStr);
     const dayVacs = (appData.vacations || []).filter(v => dateStr >= v.fromDate && dateStr <= v.toDate && (v.type !== 'יזומה' || v.approvalStatus === 'approved'));
-    const hasItems = dayTasks.length > 0 || dayEvents.length > 0 || !!holiday || dayVacs.length > 0;
+    const hasItems = dayTasks.length > 0 || dayEvents.length > 0 || !!holiday || dayVacs.length > 0 || !!activeSwap;
     let labels = '';
     const isMobile = window.innerWidth < 600;
     const maxItems = isMobile ? 1 : 2;
+    if (activeSwap) labels += `<div class="cal-day-label" style="color:#E17055;font-size:0.55rem;font-weight:600;">${activeSwap.type === 'swap' ? 'החלפה' : 'שינוי'}</div>`;
     if (holiday) labels += `<div class="cal-day-label holiday-label">${esc(holiday.name)}</div>`;
     let labelCount = holiday ? 1 : 0;
     if (labelCount < maxItems) {
@@ -9466,6 +9546,14 @@ function showCalDayDetails(dateStr) {
   const d = new Date(dateStr);
   title.textContent = HEB_DAYS[d.getDay()] + ' ' + d.getDate() + '/' + (d.getMonth() + 1) + '/' + d.getFullYear();
   let html = '';
+  const daySwap = getActiveSwapForDate(dateStr);
+  if (daySwap) {
+    const swLabel = daySwap.type === 'swap' ? 'החלפה חד פעמית' : 'שינוי זמני';
+    html += `<div style="margin-bottom:10px;padding:8px 12px;background:#FFF0ED;border-radius:8px;border-right:3px solid #E17055;">`;
+    html += `<strong style="color:#E17055;">⇄ ${swLabel}</strong>`;
+    html += `<div style="font-size:0.8rem;color:var(--text-light);margin-top:2px;">${formatDate(daySwap.from)} - ${formatDate(daySwap.to)}${daySwap.reason ? ' · ' + esc(daySwap.reason) : ''}</div>`;
+    html += `</div>`;
+  }
   const holiday = HOLIDAYS_2026.find(h => dateStr >= h.date && dateStr <= (h.endDate || h.date));
   if (holiday) {
     const _dRaw = appData.holidayAssignments[holiday.name];
@@ -9835,7 +9923,7 @@ history.pushState({ page: 'app' }, '');
 init();
 
 // Version-based force refresh
-const APP_VERSION = '206';
+const APP_VERSION = '207';
 const storedVersion = localStorage.getItem('colink_version');
 if (storedVersion && storedVersion !== APP_VERSION) {
   try { localStorage.setItem('colink_version', APP_VERSION); } catch(e) {}

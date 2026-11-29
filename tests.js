@@ -1,7 +1,7 @@
 // CoLink Tests - Logic & Two-Parent Sync Simulation
 // Run with: node tests.js
 
-const SHARED_FIELDS = ['kids','tasks','events','expenses','custodyChanges','signatures','activities','camps','holidayAssignments','holidayChanges','campReminders','familyName','deletedTaskIds','vacations'];
+const SHARED_FIELDS = ['kids','tasks','events','expenses','custodyChanges','signatures','activities','camps','holidayAssignments','holidayChanges','campReminders','familyName','deletedTaskIds','deletedExpenseIds','vacations'];
 const CUSTODY_FIELDS = ['custodyDays','weekendMode','weekendStartWithMe','weekendStartDate','weekendFixedWith','weekendDays','alternatingDays'];
 
 let passed = 0;
@@ -46,7 +46,8 @@ function createFreshAppData(role, mode = 'new') {
     vacations: [],
     campReminders: {},
     taskReminders: {},
-    deletedTaskIds: []
+    deletedTaskIds: [],
+    deletedExpenseIds: []
   };
 }
 
@@ -88,7 +89,7 @@ function getFridayOfWeek(dateStr) {
   return d.toISOString().split('T')[0];
 }
 
-function isDayMine(dayOfWeek, dateStr, appData) {
+function regularIsDayMine(dayOfWeek, dateStr, appData) {
   const wDays = appData.weekendDays || [5, 6];
   if (wDays.includes(dayOfWeek)) {
     if (appData.weekendMode === 'alternating') return isWeekendMine(getFridayOfWeek(dateStr), appData);
@@ -98,6 +99,26 @@ function isDayMine(dayOfWeek, dateStr, appData) {
     return !isWeekendMine(getFridayOfWeek(dateStr), appData);
   }
   return appData.custodyDays.includes(dayOfWeek);
+}
+
+function getActiveSwapForDate(dateStr, appData) {
+  return (appData.custodyChanges || []).find(c =>
+    c.status === 'approved' &&
+    (c.type === 'swap' || c.type === 'change') &&
+    c.from && c.to &&
+    dateStr >= c.from && dateStr <= c.to
+  );
+}
+
+function isDayMine(dayOfWeek, dateStr, appData) {
+  const override = getActiveSwapForDate(dateStr, appData);
+  if (override) {
+    if (override.type === 'swap') {
+      return !regularIsDayMine(dayOfWeek, dateStr, appData);
+    }
+    return override.requestedBy === getMyRole(appData);
+  }
+  return regularIsDayMine(dayOfWeek, dateStr, appData);
 }
 
 function getMyRole(appData) {
@@ -1102,6 +1123,453 @@ console.log('\n\u{1F4CB} 38. חופשה שנדחתה נשארת בלשונית �
   // Approved tab
   const approvedTab = vacations.filter(v => v.approvalStatus === 'approved');
   assert(approvedTab.length === 1, 'Approved tab shows only approved vacations');
+}
+
+// --- Test 39: Expense tab filtering - offset vs personal ---
+console.log('\n\u{1F4CB} 39. סינון הוצאות ללשוניות קיזוזים ואישי');
+{
+  const expenses = [
+    { id: 1, details: 'חוג ציור', amount: 200, splitPercent: 50, splitAmount: 100, status: 'pending', requestedBy: 'mom', forChild: 'נועה', date: '2026-09-01' },
+    { id: 2, details: 'ספרים', amount: 150, splitPercent: 50, splitAmount: 75, status: 'approved', requestedBy: 'dad', forChild: 'איתי', date: '2026-09-02' },
+    { id: 3, details: 'ביגוד', amount: 300, splitPercent: 0, splitAmount: 0, status: 'personal', requestedBy: 'mom', forChild: 'נועה', date: '2026-09-03' },
+    { id: 4, details: 'צעצועים', amount: 100, splitPercent: 0, splitAmount: 0, status: 'personal', requestedBy: 'dad', forChild: 'איתי', date: '2026-09-04' },
+    { id: 5, details: 'טיול', amount: 500, splitPercent: 60, splitAmount: 300, status: 'rejected', requestedBy: 'mom', forChild: 'נועה', date: '2026-09-05' }
+  ];
+
+  const offsetExpenses = expenses.filter(e => e.status !== 'personal' && e.splitPercent !== 0);
+  const personalExpenses = expenses.filter(e => e.status === 'personal' || e.splitPercent === 0);
+
+  assert(offsetExpenses.length === 3, 'Offset tab shows 3 non-personal expenses');
+  assert(personalExpenses.length === 2, 'Personal tab shows 2 personal expenses');
+  assert(offsetExpenses.every(e => e.splitPercent > 0), 'All offset expenses have splitPercent > 0');
+  assert(personalExpenses.every(e => e.splitPercent === 0), 'All personal expenses have splitPercent === 0');
+}
+
+// --- Test 40: Personal expenses visible only to owner ---
+console.log('\n\u{1F4CB} 40. הוצאות אישיות נראות רק למי שיצר');
+{
+  const expenses = [
+    { id: 1, details: 'ביגוד', amount: 300, splitPercent: 0, status: 'personal', requestedBy: 'mom' },
+    { id: 2, details: 'צעצועים', amount: 100, splitPercent: 0, status: 'personal', requestedBy: 'dad' },
+    { id: 3, details: 'נעליים', amount: 250, splitPercent: 0, status: 'personal', requestedBy: 'mom' }
+  ];
+
+  const personalExpenses = expenses.filter(e => e.status === 'personal' || e.splitPercent === 0);
+  const momSees = personalExpenses.filter(e => e.requestedBy === 'mom');
+  const dadSees = personalExpenses.filter(e => e.requestedBy === 'dad');
+
+  assert(momSees.length === 2, 'Mom sees only her 2 personal expenses');
+  assert(dadSees.length === 1, 'Dad sees only his 1 personal expense');
+  assert(!momSees.some(e => e.requestedBy === 'dad'), 'Mom does not see dads personal expenses');
+}
+
+// --- Test 41: Expense type determines status and splitPercent ---
+console.log('\n\u{1F4CB} 41. סוג הוצאה קובע סטטוס ואחוז קיזוז');
+{
+  // Simulating addExpense logic for offset type
+  const expType1 = 'offset';
+  const isPersonal1 = expType1 === 'personal';
+  const splitPercent1 = isPersonal1 ? 0 : 50;
+  const status1 = isPersonal1 ? 'personal' : 'pending';
+  assert(splitPercent1 === 50, 'Offset type gets splitPercent from select (50)');
+  assert(status1 === 'pending', 'Offset type gets pending status');
+
+  // Simulating addExpense logic for personal type
+  const expType2 = 'personal';
+  const isPersonal2 = expType2 === 'personal';
+  const splitPercent2 = isPersonal2 ? 0 : 50;
+  const status2 = isPersonal2 ? 'personal' : 'pending';
+  assert(splitPercent2 === 0, 'Personal type forces splitPercent to 0');
+  assert(status2 === 'personal', 'Personal type gets personal status');
+}
+
+// --- Test 42: Edit expense preserves data ---
+console.log('\n\u{1F4CB} 42. עריכת הוצאה שומרת נתונים');
+{
+  const expenses = [
+    { id: 1001, details: 'חוג ציור', amount: 200, splitPercent: 50, splitAmount: 100, status: 'approved', requestedBy: 'mom', forChild: 'נועה', date: '2026-09-01' }
+  ];
+
+  const e = expenses.find(ex => ex.id === 1001);
+  e.details = 'חוג ציור - עדכון';
+  e.amount = 250;
+  e.splitPercent = 60;
+  e.splitAmount = Math.round(250 * 60 / 100);
+
+  assert(e.details === 'חוג ציור - עדכון', 'Edit updates details');
+  assert(e.amount === 250, 'Edit updates amount');
+  assert(e.splitAmount === 150, 'Edit recalculates splitAmount');
+  assert(e.status === 'approved', 'Edit preserves approved status');
+  assert(e.id === 1001, 'Edit preserves original id');
+}
+
+// --- Test 43: Edit blocked for pending expenses (own) ---
+console.log('\n\u{1F4CB} 43. עריכה חסומה להוצאות בהמתנה');
+{
+  const expenses = [
+    { id: 1, status: 'pending', requestedBy: 'mom' },
+    { id: 2, status: 'approved', requestedBy: 'mom' },
+    { id: 3, status: 'rejected', requestedBy: 'mom' },
+    { id: 4, status: 'personal', requestedBy: 'mom' }
+  ];
+  const myRole = 'mom';
+
+  expenses.forEach(e => {
+    const isMine = e.requestedBy === myRole;
+    const canEdit = isMine && e.status !== 'pending';
+    if (e.id === 1) assert(!canEdit, 'Cannot edit own pending expense');
+    if (e.id === 2) assert(canEdit, 'Can edit own approved expense');
+    if (e.id === 3) assert(canEdit, 'Can edit own rejected expense');
+    if (e.id === 4) assert(canEdit, 'Can edit own personal expense');
+  });
+}
+
+// --- Test 44: Delete expense and sync via deletedExpenseIds ---
+console.log('\n\u{1F4CB} 44. מחיקת הוצאה וסנכרון deletedExpenseIds');
+{
+  const mom = createFreshAppData('אמא');
+  const dad = createFreshAppData('אבא');
+  dad.mode = 'join';
+
+  mom.expenses = [
+    { id: 5001, details: 'חוג', amount: 200, splitPercent: 50, requestedBy: 'mom' },
+    { id: 5002, details: 'ספרים', amount: 100, splitPercent: 50, requestedBy: 'mom' },
+    { id: 5003, details: 'טיול', amount: 300, splitPercent: 50, requestedBy: 'dad' }
+  ];
+  simulateSaveToCloud(mom);
+  simulateLoadFromCloud(dad);
+
+  assert(dad.expenses.length === 3, 'Dad sees all 3 expenses before delete');
+
+  // Mom deletes expense 5001
+  mom.expenses = mom.expenses.filter(e => e.id !== 5001);
+  mom.deletedExpenseIds.push(5001);
+  simulateSaveToCloud(mom);
+
+  // Dad syncs
+  const shared = fakeFirestore[dad.familyCode];
+  if (shared) {
+    const delExpenses = new Set([...(shared.deletedExpenseIds || []), ...(dad.deletedExpenseIds || [])]);
+    dad.deletedExpenseIds = [...delExpenses];
+    dad.expenses = (shared.expenses || []).filter(ex => !delExpenses.has(ex.id));
+  }
+
+  assert(dad.expenses.length === 2, 'Dad sees 2 expenses after mom deletes one');
+  assert(!dad.expenses.some(e => e.id === 5001), 'Deleted expense 5001 not visible to dad');
+  assert(dad.deletedExpenseIds.includes(5001), 'deletedExpenseIds synced to dad');
+}
+
+// --- Test 45: deletedExpenseIds in SHARED_FIELDS ---
+console.log('\n\u{1F4CB} 45. deletedExpenseIds ב-SHARED_FIELDS');
+{
+  assert(SHARED_FIELDS.includes('deletedExpenseIds'), 'deletedExpenseIds is in SHARED_FIELDS');
+}
+
+// --- Test 46: Offset summary excludes personal expenses ---
+console.log('\n\u{1F4CB} 46. סיכום קיזוזים לא כולל הוצאות אישיות');
+{
+  const myRole = 'mom';
+  const expenses = [
+    { id: 1, amount: 200, splitPercent: 50, splitAmount: 100, status: 'approved', requestedBy: 'mom' },
+    { id: 2, amount: 300, splitPercent: 50, splitAmount: 150, status: 'approved', requestedBy: 'dad' },
+    { id: 3, amount: 500, splitPercent: 0, splitAmount: 0, status: 'personal', requestedBy: 'mom' },
+    { id: 4, amount: 100, splitPercent: 50, splitAmount: 50, status: 'rejected', requestedBy: 'mom' }
+  ];
+
+  const offsetExpenses = expenses.filter(e => e.status !== 'personal' && e.splitPercent !== 0);
+  const activeMine = offsetExpenses.filter(e => e.status !== 'rejected' && e.requestedBy === myRole);
+  const activeTheirs = offsetExpenses.filter(e => e.status !== 'rejected' && e.requestedBy && e.requestedBy !== myRole);
+  const owedToMe = activeMine.reduce((s, e) => s + (e.splitAmount || Math.round(e.amount * (e.splitPercent || 50) / 100)), 0);
+  const iOwe = activeTheirs.reduce((s, e) => s + (e.splitAmount || Math.round(e.amount * (e.splitPercent || 50) / 100)), 0);
+
+  assert(owedToMe === 100, 'Owed to me: 100 (only approved offset mine)');
+  assert(iOwe === 150, 'I owe: 150 (only approved offset theirs)');
+  assert(offsetExpenses.length === 3, 'Offset list excludes personal (500) expense');
+}
+
+// --- Test 47: Personal total sums only own expenses ---
+console.log('\n\u{1F4CB} 47. סה"כ אישי סוכם רק הוצאות של ההורה');
+{
+  const expenses = [
+    { id: 1, amount: 300, splitPercent: 0, status: 'personal', requestedBy: 'mom' },
+    { id: 2, amount: 100, splitPercent: 0, status: 'personal', requestedBy: 'dad' },
+    { id: 3, amount: 200, splitPercent: 0, status: 'personal', requestedBy: 'mom' }
+  ];
+
+  const personalExpenses = expenses.filter(e => e.status === 'personal' || e.splitPercent === 0);
+  const momTotal = personalExpenses.filter(e => e.requestedBy === 'mom').reduce((s, e) => s + e.amount, 0);
+  const dadTotal = personalExpenses.filter(e => e.requestedBy === 'dad').reduce((s, e) => s + e.amount, 0);
+
+  assert(momTotal === 500, 'Mom personal total is 500');
+  assert(dadTotal === 100, 'Dad personal total is 100');
+}
+
+// --- Test 48: Cannot delete other parents expense or pending expense ---
+console.log('\n\u{1F4CB} 48. לא ניתן למחוק הוצאה של ההורה השני או הוצאה ממתינה');
+{
+  const expenses = [
+    { id: 1, requestedBy: 'mom', status: 'approved' },
+    { id: 2, requestedBy: 'dad', status: 'approved' },
+    { id: 3, requestedBy: 'dad', status: 'pending' },
+    { id: 4, requestedBy: 'dad', status: 'rejected' },
+    { id: 5, requestedBy: 'dad', status: 'personal' }
+  ];
+  const myRole = 'dad';
+
+  expenses.forEach(e => {
+    const isMine = e.requestedBy === myRole;
+    const canDelete = isMine && e.status !== 'pending';
+    if (e.id === 1) assert(!canDelete, 'Dad cannot delete moms expense');
+    if (e.id === 2) assert(canDelete, 'Dad can delete his own approved expense');
+    if (e.id === 3) assert(!canDelete, 'Dad cannot delete his own pending expense');
+    if (e.id === 4) assert(canDelete, 'Dad can delete his own rejected expense');
+    if (e.id === 5) assert(canDelete, 'Dad can delete his own personal expense');
+  });
+}
+
+// --- Test 49: Switching expense type changes button text and fields ---
+console.log('\n\u{1F4CB} 49. החלפת סוג הוצאה משנה כפתור ושדות');
+{
+  // Simulating setExpenseType logic
+  let expenseType = 'offset';
+  let offsetFieldsVisible = true;
+  let submitText = 'שליחת בקשת קיזוז';
+
+  // Switch to personal
+  expenseType = 'personal';
+  offsetFieldsVisible = expenseType === 'offset';
+  submitText = expenseType === 'offset' ? 'שליחת בקשת קיזוז' : 'שמירת הוצאה';
+
+  assert(!offsetFieldsVisible, 'Personal type hides offset fields');
+  assert(submitText === 'שמירת הוצאה', 'Personal type shows save button');
+
+  // Switch back to offset
+  expenseType = 'offset';
+  offsetFieldsVisible = expenseType === 'offset';
+  submitText = expenseType === 'offset' ? 'שליחת בקשת קיזוז' : 'שמירת הוצאה';
+
+  assert(offsetFieldsVisible, 'Offset type shows offset fields');
+  assert(submitText === 'שליחת בקשת קיזוז', 'Offset type shows offset submit button');
+}
+
+// --- Test 50: openNewExpense defaults to active tab type ---
+console.log('\n\u{1F4CB} 50. הוצאה חדשה ברירת מחדל לפי לשונית פעילה');
+{
+  let currentExpenseTab = 'offsets';
+  let defaultType = currentExpenseTab === 'personal' ? 'personal' : 'offset';
+  assert(defaultType === 'offset', 'On offsets tab, default type is offset');
+
+  currentExpenseTab = 'personal';
+  defaultType = currentExpenseTab === 'personal' ? 'personal' : 'offset';
+  assert(defaultType === 'personal', 'On personal tab, default type is personal');
+}
+
+// ===== Test 51: Approved swap inverts custody for date range =====
+console.log('\nTest 51: Approved swap inverts custody for date range');
+{
+  const mom = createFreshAppData('אמא');
+  // mom has custody on days 0,1,2 (Sun,Mon,Tue)
+  // 2026-12-06 is a Sunday (day 0) - should be mom's
+  assert(isDayMine(0, '2026-12-06', mom) === true, 'Sunday is normally moms day');
+  // 2026-12-09 is a Wednesday (day 3) - should NOT be mom's
+  assert(isDayMine(3, '2026-12-09', mom) === false, 'Wednesday is normally not moms day');
+
+  // Add approved swap for Dec 6-12
+  mom.custodyChanges.push({
+    id: 1, type: 'swap', from: '2026-12-06', to: '2026-12-12',
+    requestedBy: 'אבא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+
+  // Now Sunday should be inverted (not mom's)
+  assert(isDayMine(0, '2026-12-06', mom) === false, 'Sunday inverted during swap - not moms');
+  // Wednesday should be inverted (now mom's)
+  assert(isDayMine(3, '2026-12-09', mom) === true, 'Wednesday inverted during swap - now moms');
+  // Day outside range (Dec 13 is Sunday) should still be normal
+  assert(isDayMine(0, '2026-12-13', mom) === true, 'Sunday after swap range - back to normal');
+}
+
+// ===== Test 52: Approved change gives requester custody =====
+console.log('\nTest 52: Approved change gives requester custody');
+{
+  const mom = createFreshAppData('אמא');
+  // Wednesday (day 3) is not mom's
+  assert(isDayMine(3, '2026-12-09', mom) === false, 'Wednesday not moms before change');
+
+  // Mom requests a change and it's approved
+  mom.custodyChanges.push({
+    id: 2, type: 'change', from: '2026-12-08', to: '2026-12-10',
+    requestedBy: 'אמא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+
+  // Now Wednesday should be mom's (she requested)
+  assert(isDayMine(3, '2026-12-09', mom) === true, 'Wednesday is moms during change');
+  // Thursday Dec 11 is outside range
+  assert(isDayMine(4, '2026-12-11', mom) === false, 'Thursday outside range is normal');
+}
+
+// ===== Test 53: Pending swap does NOT affect custody =====
+console.log('\nTest 53: Pending swap does not affect custody');
+{
+  const mom = createFreshAppData('אמא');
+  mom.custodyChanges.push({
+    id: 3, type: 'swap', from: '2026-12-06', to: '2026-12-12',
+    requestedBy: 'אבא', status: 'pending', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  // Should still be normal - pending doesn't apply
+  assert(isDayMine(0, '2026-12-06', mom) === true, 'Sunday unchanged with pending swap');
+}
+
+// ===== Test 54: Rejected swap does NOT affect custody =====
+console.log('\nTest 54: Rejected swap does not affect custody');
+{
+  const mom = createFreshAppData('אמא');
+  mom.custodyChanges.push({
+    id: 4, type: 'swap', from: '2026-12-06', to: '2026-12-12',
+    requestedBy: 'אבא', status: 'rejected', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  assert(isDayMine(0, '2026-12-06', mom) === true, 'Sunday unchanged with rejected swap');
+}
+
+// ===== Test 55: Swap reflects correctly for both parents =====
+console.log('\nTest 55: Swap reflects correctly for both parents');
+{
+  const mom = createFreshAppData('אמא');
+  const dad = createFreshAppData('אבא');
+  dad.custodyDays = [3, 4]; // dad has Wed, Thu
+
+  const swapEntry = {
+    id: 5, type: 'swap', from: '2026-12-06', to: '2026-12-12',
+    requestedBy: 'אמא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  };
+
+  mom.custodyChanges.push(JSON.parse(JSON.stringify(swapEntry)));
+  dad.custodyChanges.push(JSON.parse(JSON.stringify(swapEntry)));
+
+  // Sunday (day 0): mom has it normally, dad doesn't
+  // During swap: mom loses it, dad gains it
+  assert(isDayMine(0, '2026-12-06', mom) === false, 'Mom loses Sunday during swap');
+  assert(isDayMine(0, '2026-12-06', dad) === true, 'Dad gains Sunday during swap');
+
+  // Wednesday (day 3): dad has it normally, mom doesn't
+  // During swap: dad loses it, mom gains it
+  assert(isDayMine(3, '2026-12-09', mom) === true, 'Mom gains Wednesday during swap');
+  assert(isDayMine(3, '2026-12-09', dad) === false, 'Dad loses Wednesday during swap');
+}
+
+// ===== Test 56: Swap auto-reverts after end date =====
+console.log('\nTest 56: Swap auto-reverts after end date');
+{
+  const mom = createFreshAppData('אמא');
+  mom.custodyChanges.push({
+    id: 6, type: 'swap', from: '2026-12-01', to: '2026-12-05',
+    requestedBy: 'אבא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  // Dec 1 is in range (Tue, day 2 - mom's day normally)
+  assert(isDayMine(2, '2026-12-01', mom) === false, 'Tuesday inverted during swap range');
+  // Dec 7 is after range (Mon, day 1 - mom's day normally)
+  assert(isDayMine(1, '2026-12-07', mom) === true, 'Monday after swap range is normal');
+}
+
+// ===== Test 57: getActiveSwapForDate returns correct override =====
+console.log('\nTest 57: getActiveSwapForDate returns correct override');
+{
+  const mom = createFreshAppData('אמא');
+  mom.custodyChanges.push({
+    id: 7, type: 'swap', from: '2026-12-06', to: '2026-12-12',
+    requestedBy: 'אבא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  assert(getActiveSwapForDate('2026-12-06', mom) !== undefined, 'Finds swap on start date');
+  assert(getActiveSwapForDate('2026-12-12', mom) !== undefined, 'Finds swap on end date');
+  assert(getActiveSwapForDate('2026-12-09', mom) !== undefined, 'Finds swap within range');
+  assert(getActiveSwapForDate('2026-12-05', mom) === undefined, 'No swap before range');
+  assert(getActiveSwapForDate('2026-12-13', mom) === undefined, 'No swap after range');
+}
+
+// ===== Test 58: Permanent type does not affect isDayMine =====
+console.log('\nTest 58: Permanent type does not affect isDayMine');
+{
+  const mom = createFreshAppData('אמא');
+  mom.custodyChanges.push({
+    id: 8, type: 'permanent', days: [3, 4],
+    requestedBy: 'אמא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  // Permanent changes don't have from/to and don't auto-apply
+  assert(isDayMine(3, '2026-12-09', mom) === false, 'Permanent type does not auto-override calendar');
+}
+
+// ===== Test 59: Change requested by other parent means not mine =====
+console.log('\nTest 59: Change requested by other parent means not mine');
+{
+  const mom = createFreshAppData('אמא');
+  // Sunday (day 0) is normally mom's
+  assert(isDayMine(0, '2026-12-06', mom) === true, 'Sunday is moms before');
+  // Dad requests a change - he wants the kids
+  mom.custodyChanges.push({
+    id: 9, type: 'change', from: '2026-12-06', to: '2026-12-08',
+    requestedBy: 'אבא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  // From mom's view: requester is dad, so isDayMine should be false
+  assert(isDayMine(0, '2026-12-06', mom) === false, 'Sunday goes to dad during his change');
+}
+
+// ===== Test 60: Multiple swaps - only active one applies =====
+console.log('\nTest 60: Multiple swaps - only active one applies');
+{
+  const mom = createFreshAppData('אמא');
+  // Past swap (already ended)
+  mom.custodyChanges.push({
+    id: 10, type: 'swap', from: '2026-11-01', to: '2026-11-07',
+    requestedBy: 'אבא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  // Current swap
+  mom.custodyChanges.push({
+    id: 11, type: 'swap', from: '2026-12-06', to: '2026-12-12',
+    requestedBy: 'אמא', status: 'approved', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  // Check date in past swap range doesn't affect future
+  assert(isDayMine(0, '2026-12-06', mom) === false, 'Current swap applies');
+  // Date in neither range is normal
+  assert(isDayMine(0, '2026-11-15', mom) === true, 'Date between swaps is normal');
+}
+
+// ===== Test 61: Swap syncs between parents via shared fields =====
+console.log('\nTest 61: Swap syncs between parents via shared fields');
+{
+  const mom = createFreshAppData('אמא');
+  const dad = createFreshAppData('אבא');
+  dad.custodyDays = [3, 4];
+  fakeFirestore = {};
+
+  mom.custodyChanges.push({
+    id: 12, type: 'swap', from: '2026-12-06', to: '2026-12-12',
+    requestedBy: 'אמא', status: 'pending', responseNote: '',
+    createdAt: new Date().toISOString()
+  });
+  simulateSaveToCloud(mom);
+  simulateLoadFromCloud(dad);
+
+  assert(dad.custodyChanges.length === 1, 'Dad received custody change via sync');
+  assert(dad.custodyChanges[0].type === 'swap', 'Synced change is swap type');
+  assert(dad.custodyChanges[0].status === 'pending', 'Synced change is pending');
+
+  // Dad approves
+  dad.custodyChanges[0].status = 'approved';
+  simulateSaveToCloud(dad);
+  simulateLoadFromCloud(mom);
+
+  assert(mom.custodyChanges[0].status === 'approved', 'Mom sees approved status after sync');
+  assert(isDayMine(0, '2026-12-06', mom) === false, 'Mom sees inverted custody after approval sync');
 }
 
 // --- Summary ---
