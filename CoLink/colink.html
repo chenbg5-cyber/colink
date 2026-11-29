@@ -1913,6 +1913,7 @@
       </button>
     </div>
     <div class="sidebar-footer">
+      <button onclick="shareApp()" style="width:100%;padding:10px 16px;margin-bottom:8px;background:none;border:1px solid var(--border);border-radius:10px;font-family:inherit;font-size:0.85rem;color:var(--primary);cursor:pointer;">&#x2709;&#xFE0E; המליצו על CoLink</button>
       <button class="logout-btn" onclick="logout()">← יציאה</button>
     </div>
   </nav>
@@ -4554,6 +4555,17 @@ function fallbackCopy(text) {
   document.execCommand('copy');
   document.body.removeChild(ta);
   showToast('הקוד הועתק: ' + text);
+}
+
+async function shareApp() {
+  const text = 'CoLink - ניהול משפחתי משותף להורים גרושים\nמשימות, אירועים, משמורת, הוצאות ועוד - הכל במקום אחד.\nhttps://colink-app.web.app';
+  if (navigator.share) {
+    try { await navigator.share({ title: 'CoLink', text }); } catch (e) { if (e.name !== 'AbortError') showToast('השיתוף נכשל'); }
+  } else if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(() => showToast('הלינק הועתק')).catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
 }
 
 // Custody
