@@ -7451,6 +7451,8 @@ function addCustodyChange() {
   if (isChildView()) return;
   const reason = document.getElementById('changeReason').value.trim();
   const type = document.getElementById('changeType').value;
+  const isOwner = isCustodyOwner();
+  let savedFrom = '', savedTo = '';
 
   if (type === 'permanent') {
     const selected = [...document.querySelectorAll('#changeDaysPicker .day-chip.selected')].map(el => parseInt(el.dataset.day));
@@ -7461,21 +7463,26 @@ function addCustodyChange() {
       createdAt: new Date().toISOString()
     });
   } else {
-    const from = document.getElementById('changeFrom').value;
-    const to = document.getElementById('changeTo').value;
-    if (!from || !to) { showToast('נא למלא תאריכים'); return; }
+    savedFrom = document.getElementById('changeFrom').value;
+    savedTo = document.getElementById('changeTo').value;
+    if (!savedFrom || !savedTo) { showToast('נא למלא תאריכים'); return; }
+    const autoApprove = isOwner;
     appData.custodyChanges.push({
-      id: Date.now(), type, from, to, reason,
-      requestedBy: getMyRole(), status: 'pending', responseNote: '',
+      id: Date.now(), type, from: savedFrom, to: savedTo, reason,
+      requestedBy: getMyRole(), status: autoApprove ? 'approved' : 'pending', responseNote: '',
       createdAt: new Date().toISOString()
     });
   }
 
   saveData();
   closeModal('custodyChangeModal');
-  const otherRole = getMyRole() === 'mom' ? 'dad' : 'mom';
+  const otherRole = getMyRole() === 'אמא' ? 'אבא' : 'אמא';
   const typeLabel = type === 'permanent' ? 'שינוי קבוע' : type === 'swap' ? 'החלפת ימים' : 'שינוי זמני';
-  sendFamilyNotification('בקשת שינוי משמורת', typeLabel + (reason ? ' - ' + reason : ''), otherRole);
+  if (isOwner && type !== 'permanent') {
+    sendFamilyNotification('שינוי משמורת', typeLabel + ' ' + formatDate(savedFrom) + ' - ' + formatDate(savedTo), otherRole);
+  } else {
+    sendFamilyNotification('בקשת שינוי משמורת', typeLabel + (reason ? ' - ' + reason : ''), otherRole);
+  }
   document.getElementById('changeFrom').value = '';
   document.getElementById('changeTo').value = '';
   document.getElementById('changeReason').value = '';
@@ -7486,6 +7493,11 @@ function addCustodyChange() {
   updateDashboard();
   if (type === 'permanent') {
     showCenterNotice('הבקשה נשלחה', 'שינוי קבוע מתבצע בפועל לאחר אישור הצד השני, רק ע״י יוצר/ת המשפחה דרך הגדרות המשמורת.');
+  } else if (isOwner) {
+    const msg = type === 'swap' ? 'ההחלפה נכנסה לתוקף ותשתקף ביומן.' : 'השינוי נכנס לתוקף וישתקף ביומן.';
+    showCenterNotice(type === 'swap' ? 'החלפה נקבעה' : 'שינוי נקבע', msg + ' (' + formatDate(savedFrom) + ' - ' + formatDate(savedTo) + ')');
+    showConfetti();
+    if (document.getElementById('calendarGrid')) renderCalendar();
   } else {
     showToast('בקשת שינוי נשלחה');
   }
